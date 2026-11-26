@@ -19,7 +19,7 @@
 // =================== VERSAO DO APP ===================
 // A cada publicacao, mude APP_VERSION aqui E em version.json (mesmo valor).
 // Se o celular estiver com uma versao antiga, ele limpa caches e recarrega sozinho.
-var APP_VERSION='2026-11-19.3';
+var APP_VERSION='2026-11-26.1';
 (function(){
   // Chaves do localStorage que devem sobreviver a uma atualizacao
   var KEEP=['client_name','client_phone','barberos_shop_slug','barberos_storage_version'];
@@ -1990,6 +1990,7 @@ async function openApptMod(id){
       <div class="sr"><span class="srl">Horario</span><span class="srv">${t}</span></div>
       <div class="sr"><span class="srl">Pagamento</span><span class="srv">${a.payment_method||'—'}</span></div>
       <div class="sr"><span class="srl">Total</span><span class="srv" style="color:var(--gold);font-size:18px">${fmt(a.service_price)}</span></div>
+      <div id="appt-prods" style="border-top:1px solid var(--dk4);margin-top:8px;padding-top:8px"></div>
     </div>
     <div style="display:flex;flex-direction:column;gap:8px">
       <button class="btn btn-gold" onclick="updAppt('${a.id}','confirmed')">✅ Confirmar</button>
@@ -2001,6 +2002,7 @@ async function openApptMod(id){
       ${S.role!=="barber"?'<div style="display:flex;gap:8px;margin-top:8px"><button onclick="editApptModal(\x27'+a.id+'\x27)" style="flex:1;background:var(--dk3);border:1px solid var(--dk4);color:var(--gold);border-radius:50px;padding:10px;font-size:13px;cursor:pointer">\u270F Editar</button><button onclick="deleteAppt(\x27'+a.id+'\x27)" style="flex:1;background:rgba(192,57,43,.1);border:1px solid #E74C3C;color:#E74C3C;border-radius:50px;padding:10px;font-size:13px;cursor:pointer">\u{1F5D1} Excluir</button></div>':''}
     </div>`;
   populateBarberSelect(a.barber_id);
+  if(typeof renderApptProds==='function')renderApptProds(a);
 }
 async function deleteAppt(id){
   if(S.role==='barber'){toast('Apenas o proprietario pode excluir.','err');return;}
@@ -2104,6 +2106,8 @@ async function delPromo(id){
 async function encerrarAppt(apptId, barberId){
   if(S.role==='barber'){toast('Apenas o proprietario pode encerrar.','err');return;}
   if(!confirm('Encerrar agendamento e gerar comissao?'))return;
+  // Produtos adicionados no atendimento viram venda agora (baixa no estoque)
+  if(typeof sellApptProducts==='function'&&!(await sellApptProducts(apptId)))return;
   var r=await db.from('appointments').update({status:'finished'}).eq('id',apptId);
   if(r.error){toast('Erro: '+r.error.message,'err');return;}
   toast('Encerrado! Comissao gerada.','ok');
@@ -2116,6 +2120,8 @@ async function encerrarAppt(apptId, barberId){
 async function updAppt(id,status){
   if(S.role==="barber"){var _chk=await db.from("appointments").select("status").eq("id",id).maybeSingle();if(_chk&&_chk.data&&_chk.data.status==="finished"){toast("Apenas o proprietario pode alterar agendamentos encerrados.","err");return;}}
 
+  // Ao finalizar, os produtos adicionados no atendimento viram venda (baixa no estoque)
+  if((status==='done'||status==='finished')&&typeof sellApptProducts==='function'&&!(await sellApptProducts(id)))return;
   const{error}=await db.from('appointments').update({status}).eq('id',id);
   if(error){toast('Erro: '+error.message,'err');return;}
   toast('Atualizado!','ok');closeMod('mod-appt');
@@ -3259,7 +3265,7 @@ if(typeof window.openCreateBarberUser==='undefined'){
 }
 
 </script>
-<script src="pkg_booking.js?v=2026-11-19.3"></script>
+<script src="pkg_booking.js?v=2026-11-26.1"></script>
 <script>
 // Override pkbRenderTimes para garantir horário de almoço em pacotes
 function pkbRenderTimes(){var g=document.getElementById('pkb-tg');if(!g)return;var shop=(S&&S.shop)||{};var open=(shop.opening_time||'09:00').slice(0,5),close=(shop.closing_time||'20:00').slice(0,5);var lunchStart=shop.lunch_start?(shop.lunch_start.slice(0,5)):'';var lunchEnd=shop.lunch_end?(shop.lunch_end.slice(0,5)):'';var slot=Number(shop.slot_duration)||30;var toMin=function(t){var p=t.split(':').map(Number);return p[0]*60+p[1];};var toStr=function(m){return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');};var lsM=lunchStart?toMin(lunchStart):null;var leM=lunchEnd?toMin(lunchEnd):null;var cur=toMin(open),closeM=toMin(close),slots=[];while(cur+slot<=closeM){var isLunch=lsM!==null&&leM!==null&&(cur<leM&&(cur+slot)>lsM);slots.push({time:toStr(cur),lunch:isLunch});cur+=slot;}if(!slots.length){g.innerHTML='<div style="color:#9A9080;padding:10px">Sem horarios.</div>';return;}var html='';if(lsM&&leM){var manha=slots.filter(function(s){return toMin(s.time)<lsM;});var tarde=slots.filter(function(s){return toMin(s.time)>=leM;});if(manha.length)html+='<div style="grid-column:span 4;font-size:11px;font-weight:700;color:#C9A84C;letter-spacing:1px;padding:4px 0 6px;text-transform:uppercase">☀ Manhã</div>'+manha.map(function(s){return pkbSlotBtn(s,slot,toMin);}).join('');html+='<div style="grid-column:span 4;font-size:11px;color:#9A9080;padding:6px 0 4px;display:flex;align-items:center;gap:8px"><div style="flex:1;height:1px;background:#2E2E2E"></div>🍽 Almoço '+lunchStart+'–'+lunchEnd+'<div style="flex:1;height:1px;background:#2E2E2E"></div></div>';if(tarde.length)html+='<div style="grid-column:span 4;font-size:11px;font-weight:700;color:#C9A84C;letter-spacing:1px;padding:4px 0 6px;text-transform:uppercase">🌤 Tarde</div>'+tarde.map(function(s){return pkbSlotBtn(s,slot,toMin);}).join('');}else{html=slots.map(function(s){return pkbSlotBtn(s,slot,toMin);}).join('');}g.innerHTML=html;}
@@ -3270,7 +3276,7 @@ function pkbSlotBtn(s,slot,toMin){var tMin=toMin(s.time);var busy=s.lunch||PKB.b
 function pkbRenderTimes(){var g=document.getElementById('pkb-tg');if(!g)return;var shop=(S&&S.shop)||{};var open=(shop.opening_time||'09:00').slice(0,5),close=(shop.closing_time||'20:00').slice(0,5);var lunchStart=shop.lunch_start?(shop.lunch_start.slice(0,5)):'';var lunchEnd=shop.lunch_end?(shop.lunch_end.slice(0,5)):'';var slot=Number(shop.slot_duration)||30;var sessDur=Math.max(slot,(PKB.pkg&&Number(PKB.pkg.duration_minutes)>0)?Number(PKB.pkg.duration_minutes):slot);var toMin=function(t){var p=t.split(':').map(Number);return p[0]*60+p[1];};var toStr=function(m){return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');};var lsM=lunchStart?toMin(lunchStart):null;var leM=lunchEnd?toMin(lunchEnd):null;var cur=toMin(open),closeM=toMin(close),slots=[];while(cur+sessDur<=closeM){var isLunch=lsM!==null&&leM!==null&&(cur<leM&&(cur+sessDur)>lsM);slots.push({time:toStr(cur),lunch:isLunch});cur+=slot;}if(!slots.length){g.innerHTML='<div style="color:#9A9080;padding:10px">Sem horarios.</div>';return;}var html='';if(lsM&&leM){var manha=slots.filter(function(s){return toMin(s.time)<lsM;});var tarde=slots.filter(function(s){return toMin(s.time)>=leM;});if(manha.length)html+='<div style="grid-column:span 4;font-size:11px;font-weight:700;color:#C9A84C;letter-spacing:1px;padding:4px 0 6px;text-transform:uppercase">☀ Manhã</div>'+manha.map(function(s){return _pkbSlotBtn(s,sessDur,toMin);}).join('');html+='<div style="grid-column:span 4;font-size:11px;color:#9A9080;padding:6px 0 4px;display:flex;align-items:center;gap:8px"><div style="flex:1;height:1px;background:#2E2E2E"></div>🍽 Almoço '+lunchStart+'–'+lunchEnd+'<div style="flex:1;height:1px;background:#2E2E2E"></div></div>';if(tarde.length)html+='<div style="grid-column:span 4;font-size:11px;font-weight:700;color:#C9A84C;letter-spacing:1px;padding:4px 0 6px;text-transform:uppercase">🌤 Tarde</div>'+tarde.map(function(s){return _pkbSlotBtn(s,sessDur,toMin);}).join('');}else{html=slots.map(function(s){return _pkbSlotBtn(s,sessDur,toMin);}).join('');}g.innerHTML=html;}
 function _pkbSlotBtn(s,slot,toMin){var tMin=toMin(s.time);var busy=s.lunch||(PKB.busySlots||[]).some(function(b){var bMin=toMin(b.time);var bEnd=bMin+b.dur;return tMin<bEnd&&(tMin+slot)>bMin;});var sel=PKB.selTime===s.time;var lunchCls=s.lunch?' lunch':'';return'<div class="ts'+(busy?' busy':'')+(sel?' sel':'')+lunchCls+'"'+(busy?'':' data-time="'+s.time+'" onclick="pkbTimeClick(this)"')+'>'+s.time+(s.lunch?' 🍽':'')+'</div>';}
 </script>
-<script src="barberos-features.js?v=2026-11-19.3"></script>
-<script src="estoque.js?v=2026-11-19.3"></script>
+<script src="barberos-features.js?v=2026-11-26.1"></script>
+<script src="estoque.js?v=2026-11-26.1"></script>
 </body>
 </html>

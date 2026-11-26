@@ -451,3 +451,111 @@ async function loadDashEstoque(){
     }
   }catch(e){console.warn('loadDashEstoque error:',e);}
 }
+
+// =================== PRODUTOS VENDIDOS NO ATENDIMENTO ===================
+// Os produtos ficam guardados no agendamento (appointments.products_json) e so
+// viram venda (baixa no estoque + movimentacao 'saida') quando o atendimento e
+// marcado como Feito ou Encerrado. products_sold=true impede contar duas vezes.
+var APPT_PRODS={apptId:null,items:[],sold:false,servicePrice:0,catalog:[]};
+
+function _escProd(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function apptProdsTotal(items){return(items||[]).reduce(function(s,p){return s+Number(p.price||0)*Number(p.qty||0);},0);}
+
+async function renderApptProds(a){
+  var box=document.getElementById('appt-prods');if(!box)return;
+  if(!('products_json' in a)){box.style.display='none';return;} // banco ainda sem estoque-atendimento.sql
+  APPT_PRODS.apptId=a.id;
+  APPT_PRODS.items=Array.isArray(a.products_json)?a.products_json.slice():[];
+  APPT_PRODS.sold=!!a.products_sold;
+  APPT_PRODS.servicePrice=Number(a.service_price||0);
+  var locked=APPT_PRODS.sold||a.status==='cancelled';
+  if(!locked){
+    var{data}=await db.from('products').select('id,name,price,quantity,unit').eq('shop_id',S.shopId).eq('active',true).gt('quantity',0).order('name');
+    APPT_PRODS.catalog=data||[];
+  }
+  drawApptProds(locked);
+}
+
+function drawApptProds(locked){
+  var box=document.getElementById('appt-prods');if(!box)return;
+  var it=APPT_PRODS.items;
+  var rows=it.length?it.map(function(p,i){
+    return '<div class="sr"><span class="srl">'+_escProd(p.qty)+'x '+_escProd(p.name)+'</span><span class="srv">'+fmt(p.price*p.qty)+
+      (locked?'':' <button onclick="removeApptProd('+i+')" style="background:none;border:none;color:#E74C3C;font-size:16px;cursor:pointer;margin-left:6px" title="Remover">✕</button>')+'</span></div>';
+  }).join(''):'<div style="font-size:12px;color:var(--txm);padding:4px 0">Nenhum produto adicionado.</div>';
+  var picker='';
+  if(!locked){
+    picker=APPT_PRODS.catalog.length?
+      '<div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">'+
+        '<select id="appt-prod-sel" style="flex:1;min-width:160px;background:var(--dk3);color:var(--tx);border:1px solid var(--dk4);border-radius:8px;padding:8px;font-size:13px;font-family:inherit">'+
+          APPT_PRODS.catalog.map(function(p){return '<option value="'+p.id+'">'+_escProd(p.name)+' — '+fmt(p.price)+' (estoque '+p.quantity+')</option>';}).join('')+
+        '</select>'+
+        '<input id="appt-prod-qty" type="number" min="1" value="1" style="width:64px;background:var(--dk3);color:var(--tx);border:1px solid var(--dk4);border-radius:8px;padding:8px;font-size:13px">'+
+        '<button onclick="addApptProd()" style="background:var(--gold);color:#0E0E0E;border:none;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:700;cursor:pointer">+ Adicionar</button>'+
+      '</div>':
+      '<div style="font-size:12px;color:var(--txm);margin-top:8px">Nenhum produto com estoque disponivel. Cadastre em Estoque.</div>';
+  }
+  var total=APPT_PRODS.servicePrice+apptProdsTotal(it);
+  box.innerHTML='<div style="font-size:11px;font-weight:700;color:var(--gold);margin:4px 0 6px">🛍 PRODUTOS'+(APPT_PRODS.sold?' (VENDA REGISTRADA)':'')+'</div>'+rows+picker+
+    (it.length?'<div class="sr" style="margin-top:8px"><span class="srl">Total com produtos</span><span class="srv" style="color:var(--gold);font-size:18px">'+fmt(total)+'</span></div>':'')+
+    (!locked&&it.length?'<div style="font-size:11px;color:var(--txm);margin-top:4px">A venda e a baixa no estoque acontecem ao marcar como Feito ou Encerrar.</div>':'');
+}
+
+async function saveApptProds(){
+  var r=await db.from('appointments').update({products_json:APPT_PRODS.items}).eq('id',APPT_PRODS.apptId).eq('products_sold',false).select('id');
+  if(r.error||!r.data||!r.data.length){toast('Erro ao salvar produto: '+((r.error&&r.error.message)||'atendimento ja finalizado'),'err');return false;}
+  return true;
+}
+
+async function addApptProd(){
+  var sel=document.getElementById('appt-prod-sel');if(!sel)return;
+  var qty=parseInt(document.getElementById('appt-prod-qty').value)||0;
+  if(qty<=0){toast('Informe a quantidade.','err');return;}
+  var p=APPT_PRODS.catalog.find(function(x){return x.id===sel.value;});if(!p)return;
+  var ja=APPT_PRODS.items.filter(function(x){return x.product_id===p.id;}).reduce(function(s,x){return s+x.qty;},0);
+  if(ja+qty>p.quantity){toast('Estoque insuficiente: '+p.quantity+' '+(p.unit||'un')+' disponivel.','err');return;}
+  var antes=APPT_PRODS.items.slice();
+  APPT_PRODS.items.push({product_id:p.id,name:p.name,price:Number(p.price||0),qty:qty});
+  if(!await saveApptProds()){APPT_PRODS.items=antes;}
+  drawApptProds(false);
+}
+
+async function removeApptProd(i){
+  var antes=APPT_PRODS.items.slice();
+  APPT_PRODS.items.splice(i,1);
+  if(!await saveApptProds()){APPT_PRODS.items=antes;}
+  drawApptProds(false);
+}
+
+// Chamado antes de marcar como Feito/Encerrado. Retorna false se nao deve finalizar.
+async function sellApptProducts(apptId){
+  var{data:a,error}=await db.from('appointments').select('id,client_name,appointment_date,products_json,products_sold').eq('id',apptId).maybeSingle();
+  // Banco ainda sem as colunas novas (estoque-atendimento.sql): nao travar a finalizacao
+  if(error&&/products_(json|sold)/.test(error.message||''))return true;
+  if(error){toast('Erro: '+error.message,'err');return false;}
+  if(!a||a.products_sold||!Array.isArray(a.products_json)||!a.products_json.length)return true;
+  // Conferir estoque de tudo antes de vender qualquer coisa
+  var ids=a.products_json.map(function(p){return p.product_id;});
+  var{data:prods}=await db.from('products').select('id,name,quantity').in('id',ids);
+  var estoque={};(prods||[]).forEach(function(p){estoque[p.id]=p;});
+  var precisa={};a.products_json.forEach(function(p){precisa[p.product_id]=(precisa[p.product_id]||0)+Number(p.qty||0);});
+  for(var pid in precisa){
+    var e=estoque[pid];
+    if(!e||e.quantity<precisa[pid]){toast('Estoque insuficiente de '+((e&&e.name)||'um produto')+'. Ajuste os produtos antes de finalizar.','err');return false;}
+  }
+  // Marca como vendido primeiro: se dois aparelhos finalizarem juntos, so um registra a venda
+  var claim=await db.from('appointments').update({products_sold:true}).eq('id',apptId).eq('products_sold',false).select('id');
+  if(claim.error){toast('Erro: '+claim.error.message,'err');return false;}
+  if(!claim.data||!claim.data.length)return true;
+  for(var i=0;i<a.products_json.length;i++){
+    var p=a.products_json[i],q=Number(p.qty||0),pr=Number(p.price||0);
+    await db.from('product_movements').insert({
+      shop_id:S.shopId,product_id:p.product_id,type:'saida',quantity:q,unit_price:pr,total_price:q*pr,
+      notes:'Venda no atendimento: '+(a.client_name||'')+' ('+a.appointment_date+')',movement_date:todayLocal()
+    });
+    estoque[p.product_id].quantity-=q;
+    await db.from('products').update({quantity:estoque[p.product_id].quantity}).eq('id',p.product_id);
+  }
+  if(typeof loadDashEstoque==='function')loadDashEstoque();
+  return true;
+}
